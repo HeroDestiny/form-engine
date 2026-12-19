@@ -9,17 +9,20 @@ use App\Http\Requests\ListSubmissionsRequest;
 use App\Http\Requests\SaveDraftRequest;
 use App\Http\Requests\SubmitFormRequest;
 use App\Http\Requests\UpdateDraftRequest;
+use App\Http\Requests\UploadAttachmentRequest;
+use App\Services\Forms\AttachmentService;
 use App\Services\Forms\SubmissionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class SubmissionController extends Controller
 {
-    public function __construct(private readonly SubmissionService $submissionService) {}
+    public function __construct(
+        private readonly SubmissionService $submissionService,
+        private readonly AttachmentService $attachmentService,
+    ) {}
 
     public function index(ListSubmissionsRequest $request): JsonResponse
     {
@@ -146,76 +149,22 @@ class SubmissionController extends Controller
         return response()->json(['success' => true, 'data' => ['submission' => $submission], 'message' => 'Formulário enviado com sucesso!', 'errors' => null]);
     }
 
-    public function uploadAttachment(Request $request, int $formId): JsonResponse
+    public function uploadAttachment(UploadAttachmentRequest $request, int $formId): JsonResponse
     {
-        $tenantId = (int) $request->user()->tenant_id;
-        $context = $this->submissionService->submissionContext($tenantId, $formId, true);
-        $version = $context['version'];
-
-        $validated = $request->validate([
-            'field_name' => ['required', 'string', 'max:100'],
-            'file' => ['required', 'file', 'max:10240'],
-        ]);
-
-        $field = $version->fields->firstWhere('name', $validated['field_name']);
-        if (! $field || $field->type !== 'file') {
-            return response()->json([
-                'success' => false,
-                'data' => null,
-                'message' => 'Campo de anexo inválido ou inexistente.',
-                'errors' => ['field_name' => ['O campo informado não é um campo de anexo válido.']],
-            ], 422);
-        }
-
-        /** @var UploadedFile $file */
-        $file = $validated['file'];
-        $originalName = $file->getClientOriginalName();
-        $ext = strtolower($file->getClientOriginalExtension());
-
-        $prohibited = ['php', 'phtml', 'phar', 'exe', 'bat', 'cmd', 'sh', 'bash', 'js', 'vbs', 'scr', 'bin', 'jar'];
-        if (in_array($ext, $prohibited, true) || str_contains($originalName, "\0") || str_contains($originalName, '..')) {
-            return response()->json([
-                'success' => false,
-                'data' => null,
-                'message' => 'Tipo de arquivo não permitido por motivos de segurança.',
-                'errors' => ['file' => ['Extensão de arquivo não permitida.']],
-            ], 422);
-        }
-
-        if (! empty($field->options) && is_array($field->options)) {
-            $allowedExts = [];
-            foreach ($field->options as $opt) {
-                if (isset($opt['value'])) {
-                    foreach (explode(',', strtolower($opt['value'])) as $item) {
-                        $trimmed = trim($item);
-                        if ($trimmed !== '') {
-                            $allowedExts[] = $trimmed;
-                        }
-                    }
-                }
-            }
-            if (! empty($allowedExts) && ! in_array($ext, $allowedExts, true)) {
-                return response()->json([
-                    'success' => false,
-                    'data' => null,
-                    'message' => 'Extensão não permitida para este campo.',
-                    'errors' => ['file' => ['Permitidos apenas: '.implode(', ', $allowedExts)]],
-                ], 422);
-            }
-        }
-
-        $safeOriginalName = preg_replace('/[^\p{L}\p{N}_\-\.\s]/u', '', $originalName) ?: 'anexo.'.$ext;
-        $hashName = Str::random(40).'.'.$ext;
-        $folder = 'tenants/'.$tenantId.'/attachments/'.date('Y/m');
-        $path = $file->storeAs($folder, $hashName, 'local');
+        $attachment = $this->attachmentService->upload(
+            $request->user(),
+            $request->targetField(),
+            $request->attachmentFile(),
+        );
 
         return response()->json([
             'success' => true,
             'data' => [
-                'path' => $path,
-                'name' => $safeOriginalName,
-                'size' => $file->getSize(),
-                'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
+                'id' => $attachment->id,
+                'path' => $attachment->storage_path,
+                'name' => $attachment->original_name,
+                'size' => $attachment->size_bytes,
+                'mime_type' => $attachment->mime_type,
             ],
             'message' => 'Arquivo enviado com sucesso.',
             'errors' => null,
@@ -235,7 +184,6 @@ class SubmissionController extends Controller
         $value = $item['value'] ?? null;
         $path = is_array($value) ? ($value['path'] ?? null) : $value;
         $filename = is_array($value) ? ($value['name'] ?? null) : basename((string) $path);
-        $mime = is_array($value) ? ($value['mime_type'] ?? null) : null;
 
         if (! $path || ! str_starts_with($path, "tenants/{$tenantId}/attachments/") || str_contains($path, '..')) {
             abort(404, 'Anexo inválido.');
@@ -245,8 +193,12 @@ class SubmissionController extends Controller
             abort(404, 'Arquivo não encontrado no armazenamento.');
         }
 
-        return Storage::disk('local')->download($path, $filename ?: 'anexo', [
-            'Content-Type' => $mime ?: 'application/octet-stream',
+        $meta = $this->attachmentService->resolveDownloadMetadata($tenantId, $path, $filename);
+        $this->attachmentService->recordDownload($request->user(), $submissionId, $fieldId, $meta['id']);
+
+        return Storage::disk('local')->download($meta['path'], $meta['name'] ?: 'anexo', [
+            'Content-Type' => $meta['mime_type'] ?: 'application/octet-stream',
+            'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 }

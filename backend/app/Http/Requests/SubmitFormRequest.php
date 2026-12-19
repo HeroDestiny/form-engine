@@ -20,7 +20,19 @@ class SubmitFormRequest extends ApiRequest
 
     public function rules(): array
     {
-        return ['version_id' => ['nullable', 'integer', 'min:1', 'max:2147483647'], 'values' => ['sometimes', 'array', 'max:'.config('limits.fields_per_version')], ...app(SubmissionService::class)->buildRules($this->context['version'], $this->isDraft(), (array) $this->input('values', []))];
+        $submissionId = $this->route('submissionId') !== null ? (int) $this->route('submissionId') : null;
+
+        return [
+            'version_id' => ['nullable', 'integer', 'min:1', 'max:2147483647'],
+            'values' => ['sometimes', 'array', 'max:'.config('limits.fields_per_version')],
+            ...app(SubmissionService::class)->buildRules(
+                $this->context['version'],
+                $this->isDraft(),
+                (array) $this->input('values', []),
+                $this->user()?->id ? (int) $this->user()->id : null,
+                $submissionId,
+            ),
+        ];
     }
 
     public function submissionContext(): array

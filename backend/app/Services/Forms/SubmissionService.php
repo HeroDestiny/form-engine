@@ -29,6 +29,7 @@ class SubmissionService
         private readonly FormRepositoryInterface $formRepository,
         private readonly FormVersionRepositoryInterface $formVersionRepository,
         private readonly SubmissionCsvService $csvService,
+        private readonly AttachmentService $attachmentService,
         private readonly AuditRecorder $audit,
     ) {}
 
@@ -70,7 +71,7 @@ class SubmissionService
         };
     }
 
-    public function buildRules(FormVersion $version, bool $partial = false, array $submittedValues = []): array
+    public function buildRules(FormVersion $version, bool $partial = false, array $submittedValues = [], ?int $actorId = null, ?int $submissionId = null): array
     {
         $rules = [];
         $allFields = $version->fields->all();
@@ -123,19 +124,31 @@ class SubmissionService
 
             if ($field->type === 'file') {
                 $tenantId = (int) ($version->form?->tenant_id ?? auth()->user()?->tenant_id);
-                $rules['values.'.$field->name] = ($partial || ! $isRequired) ? ['sometimes', 'nullable'] : ['required'];
+                $ownerId = $actorId ?? (auth()->id() ? (int) auth()->id() : null);
+                $rules['values.'.$field->name] = ($partial || ! $isRequired) ? ['sometimes', 'nullable', 'array'] : ['required', 'array'];
                 $rules['values.'.$field->name.'.path'] = [
-                    'sometimes',
+                    'required_with:values.'.$field->name,
                     'string',
                     'max:500',
                     'regex:/^tenants\/'.$tenantId.'\/attachments\/[a-zA-Z0-9_\-\.\/]+$/',
-                    function ($attribute, $value, $fail) {
+                    function ($attribute, $value, $fail) use ($tenantId, $ownerId, $field, $submissionId) {
                         if (str_contains($value, '..')) {
                             $fail('Caminho de arquivo inválido.');
+
+                            return;
+                        }
+                        if ($ownerId === null) {
+                            $fail('Usuário não autenticado para validar anexo.');
+
+                            return;
+                        }
+                        $error = $this->attachmentService->validateOwnership($tenantId, $ownerId, $field, $value, $submissionId);
+                        if ($error !== null) {
+                            $fail($error);
                         }
                     },
                 ];
-                $rules['values.'.$field->name.'.name'] = ['sometimes', 'string', 'max:255'];
+                $rules['values.'.$field->name.'.name'] = ['sometimes', 'nullable', 'string', 'max:255'];
 
                 continue;
             }
@@ -187,6 +200,8 @@ class SubmissionService
     private function persistValues(FormSubmission $submission, FormVersion $version, array $values): void
     {
         $allFields = $version->fields->all();
+        $boundAttachmentPaths = [];
+
         foreach ($version->fields as $field) {
             if (! array_key_exists($field->name, $values)) {
                 continue;
@@ -198,12 +213,30 @@ class SubmissionService
                 continue;
             }
 
+            $rawValue = $values[$field->name];
+            if ($field->type === 'file' && ! empty($rawValue)) {
+                $path = is_array($rawValue) ? ($rawValue['path'] ?? null) : (is_string($rawValue) ? $rawValue : null);
+                if (! is_string($path) || $path === '') {
+                    throw new BusinessException('Caminho de anexo inválido.');
+                }
+                $rawValue = $this->attachmentService->bindToSubmission(
+                    (int) $submission->tenant_id,
+                    (int) $submission->submitted_by,
+                    $field,
+                    $path,
+                    (int) $submission->id,
+                );
+                $boundAttachmentPaths[] = $path;
+            }
+
             $this->formSubmissionValueRepository->create([
                 'form_submission_id' => $submission->id,
                 'form_field_id' => $field->id,
-                'value' => SubmissionFieldValue::encode($field, $values[$field->name]),
+                'value' => SubmissionFieldValue::encode($field, $rawValue),
             ]);
         }
+
+        $this->attachmentService->detachUnreferencedForSubmission((int) $submission->tenant_id, (int) $submission->id, $boundAttachmentPaths);
     }
 
     public function listForUser(User $actor, array $filters, int $perPage): LengthAwarePaginator
@@ -237,7 +270,7 @@ class SubmissionService
                     'email' => $owner?->email,
                 ],
                 'submitted_at' => $submission->submitted_at,
-                'fields_count' => $submission->values->count(),
+                'fields_count' => (int) ($submission->values_count ?? $submission->values->count()),
             ];
         })->values();
 
@@ -278,7 +311,7 @@ class SubmissionService
             $context = $this->draftContext($actor, $formId, $submissionId);
             $this->ensureWritableVersion((int) $actor->tenant_id, $context['version']);
             // Revalidate against the stored version inside the transaction.
-            $validated = Validator::make(['values' => $values], $this->buildRules($context['version'], ! $finalize))->validate();
+            $validated = Validator::make(['values' => $values], $this->buildRules($context['version'], ! $finalize, $values, (int) $actor->id, (int) $draft->id))->validate();
             $this->formSubmissionValueRepository->deleteForSubmission($draft->id);
             $this->persistValues($draft, $context['version'], $validated['values'] ?? []);
             if ($finalize) {

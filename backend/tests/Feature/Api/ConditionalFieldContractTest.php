@@ -123,10 +123,11 @@ class ConditionalFieldContractTest extends TestCase
             ],
         ])->assertCreated();
 
+        $placaField = FormField::query()->where('name', 'placa_veiculo')->first();
         $submissionAId = $resA->json('data.submission.id');
         $this->assertDatabaseMissing('form_submission_values', [
             'form_submission_id' => $submissionAId,
-            'value' => 'placa_veiculo',
+            'form_field_id' => $placaField->id,
         ]);
 
         // Cenário B: Usuário responde "nao", mas envia "placa_veiculo" -> Não deve persistir a placa órfã
@@ -171,5 +172,79 @@ class ConditionalFieldContractTest extends TestCase
         $fieldDetails = collect($details)->firstWhere('name', 'placa_veiculo');
         $this->assertSame('XYZ-9876', $fieldDetails['value']);
         $this->assertSame('possui_veiculo', $fieldDetails['condition']['field']);
+    }
+
+    public function test_conditional_required_fields_are_revalidated_accurately_when_finalizing_drafts(): void
+    {
+        $user = User::factory()->create(['role' => 'user']);
+        $form = Form::query()->create([
+            'tenant_id' => $user->tenant_id,
+            'name' => 'Formulário Rascunho Condicional',
+            'is_active' => true,
+            'created_by' => $user->id,
+        ]);
+        $version = FormVersion::query()->create([
+            'form_id' => $form->id,
+            'version_number' => 1,
+            'is_published' => true,
+            'published_at' => now(),
+            'created_by' => $user->id,
+        ]);
+
+        FormField::query()->create([
+            'form_version_id' => $version->id,
+            'label' => 'Status',
+            'name' => 'status',
+            'type' => 'radio',
+            'is_required' => true,
+            'order' => 1,
+            'options' => [
+                ['value' => 'isento', 'label' => 'Isento'],
+                ['value' => 'ativo', 'label' => 'Ativo'],
+            ],
+        ]);
+
+        // Obrigatório apenas quando status != isento (se submittedValues vier vazio, isConditionMet daria true indevidamente)
+        $justificativa = FormField::query()->create([
+            'form_version_id' => $version->id,
+            'label' => 'Justificativa',
+            'name' => 'justificativa',
+            'type' => 'text',
+            'is_required' => true,
+            'order' => 2,
+            'options' => [
+                'condition' => [
+                    'field' => 'status',
+                    'operator' => 'not_equals',
+                    'value' => 'isento',
+                ],
+            ],
+        ]);
+
+        Sanctum::actingAs($user);
+
+        // Cria rascunho como isento e finaliza sem justificativa -> DEVE PASSAR (campo oculto)
+        $draftId = $this->postJson("/api/forms/{$form->id}/drafts", [
+            'values' => ['status' => 'isento'],
+        ])->assertCreated()->json('data.draft.id');
+
+        $this->postJson("/api/forms/{$form->id}/drafts/{$draftId}/submit", [
+            'values' => ['status' => 'isento'],
+        ])->assertOk();
+
+        $this->assertDatabaseHas('form_submissions', ['id' => $draftId, 'status' => 'submitted']);
+        $this->assertDatabaseMissing('form_submission_values', [
+            'form_submission_id' => $draftId,
+            'form_field_id' => $justificativa->id,
+        ]);
+
+        // Cria rascunho como ativo e tenta finalizar sem justificativa -> DEVE FALHAR (422)
+        $draftId2 = $this->postJson("/api/forms/{$form->id}/drafts", [
+            'values' => ['status' => 'ativo'],
+        ])->assertCreated()->json('data.draft.id');
+
+        $this->postJson("/api/forms/{$form->id}/drafts/{$draftId2}/submit", [
+            'values' => ['status' => 'ativo'],
+        ])->assertStatus(422)->assertJsonValidationErrors('values.justificativa');
     }
 }
