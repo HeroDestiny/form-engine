@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
 
@@ -37,6 +38,17 @@ class ReadinessService
                     }
                 } finally {
                     fclose($stream);
+                }
+            },
+            'attachment_storage' => function (): void {
+                $probePath = '.readiness-'.bin2hex(random_bytes(12)).'.tmp';
+                $disk = Storage::disk('local');
+                try {
+                    if (! $disk->put($probePath, 'ok') || $disk->get($probePath) !== 'ok') {
+                        throw new RuntimeException('Attachment storage unavailable.');
+                    }
+                } finally {
+                    $disk->delete($probePath);
                 }
             },
         ];

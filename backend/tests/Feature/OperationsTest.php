@@ -15,7 +15,7 @@ class OperationsTest extends TestCase
         $route = collect(app('router')->getRoutes())->first(fn ($route) => $route->uri() === 'ready');
         $this->assertNotContains('web', $route->gatherMiddleware());
         $this->getJson('/ready')->assertOk()->assertHeader('Cache-Control', 'no-store, private')
-            ->assertExactJson(['ready' => true, 'checks' => ['database' => true, 'cache' => true, 'temporary_storage' => true]]);
+            ->assertExactJson(['ready' => true, 'checks' => ['database' => true, 'cache' => true, 'temporary_storage' => true, 'attachment_storage' => true]]);
         $this->artisan('app:health')->assertExitCode(0);
         $this->get('/up')->assertOk();
     }

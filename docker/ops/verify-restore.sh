@@ -8,6 +8,13 @@ archive="/backups/$BACKUP_FILE"
 expected=$(cut -d ' ' -f 1 "$archive.sha256")
 actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
 test "$expected" = "$actual"
+storage_archive="$archive.storage.tar.gz"
+if [ -f "$storage_archive" ]; then
+  storage_expected=$(cut -d ' ' -f 1 "$storage_archive.sha256")
+  storage_actual=$(sha256sum "$storage_archive" | cut -d ' ' -f 1)
+  test "$storage_expected" = "$storage_actual"
+  tar -tzf "$storage_archive" >/dev/null
+fi
 pg_restore --exit-on-error --single-transaction --no-owner --no-privileges --dbname="$PGDATABASE" "$archive"
 psql --no-psqlrc --set=ON_ERROR_STOP=1 <<'SQL'
 SELECT json_build_object(
