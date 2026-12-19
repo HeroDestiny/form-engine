@@ -35,6 +35,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->trustProxies(headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO);
+        $middleware->statefulApi();
         $middleware->appendToGroup('api', ValidateRouteIdentifiers::class);
         $middleware->prependToGroup('api', AuditDeniedRequests::class);
         $middleware->prependToGroup('api', ValidateApiPayload::class);

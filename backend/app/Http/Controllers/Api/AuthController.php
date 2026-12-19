@@ -7,6 +7,8 @@ use App\Http\Requests\LoginRequest;
 use App\Services\AuthService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
 class AuthController extends Controller
 {
@@ -14,7 +16,13 @@ class AuthController extends Controller
 
     public function login(LoginRequest $request): JsonResponse
     {
-        $payload = $this->authService->login($request->validated());
+        if (EnsureFrontendRequestsAreStateful::fromFrontend($request) && $request->hasSession()) {
+            $payload = $this->authService->loginStateful($request->validated());
+            Auth::guard('web')->login($payload['user']);
+            $request->session()->regenerate();
+        } else {
+            $payload = $this->authService->login($request->validated());
+        }
 
         return response()->json([
             'success' => true,
@@ -42,6 +50,12 @@ class AuthController extends Controller
     public function logout(Request $request): JsonResponse
     {
         $this->authService->logout($request->user());
+
+        if ($request->hasSession()) {
+            Auth::guard('web')->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+        }
 
         return response()->json([
             'success' => true,

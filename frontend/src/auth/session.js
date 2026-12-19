@@ -1,6 +1,6 @@
 import { computed, reactive, readonly } from 'vue'
 import { getCurrentUser, login, logout } from '../api.js'
-import { clearAuthToken, getAuthToken, onTokenChange } from './token.js'
+import { clearSessionState, getSessionState, onSessionChange } from './token.js'
 import { adminRoles, hasRole, managementRoles } from './permissions.js'
 
 const state = reactive({ user: null, tenant: null, error: '' })
@@ -8,13 +8,13 @@ export const session = readonly(state)
 export const canManageForms = computed(() => hasRole(state.user, managementRoles))
 export const canAdminister = computed(() => hasRole(state.user, adminRoles))
 export const canManageTenants = computed(() => state.user?.role === 'admin-sistema')
-let restoredToken = ''
+let restoredMarker = ''
 let pending = null
 let generation = 0
 
-onTokenChange(() => {
+onSessionChange(() => {
   generation++
-  restoredToken = ''
+  restoredMarker = ''
   pending = null
   state.user = null
   state.tenant = null
@@ -22,34 +22,34 @@ onTokenChange(() => {
 })
 
 export async function restoreSession() {
-  const token = getAuthToken()
-  if (!token) return null
-  if (restoredToken === token && state.user) return state.user
-  if (pending?.token === token) return pending.promise
+  const marker = getSessionState()
+  if (!marker) return null
+  if (restoredMarker === marker && state.user) return state.user
+  if (pending?.marker === marker) return pending.promise
 
   const currentGeneration = generation
   const promise = (async () => {
     try {
       const response = await getCurrentUser()
-      if (getAuthToken() !== token || generation !== currentGeneration) return null
+      if (getSessionState() !== marker || generation !== currentGeneration) return null
       if (!response?.data?.user) {
-        clearAuthToken('expired', token)
+        clearSessionState('expired', marker)
         return null
       }
       state.user = response.data.user
       state.tenant = response.data.tenant ?? null
       state.error = ''
-      restoredToken = token
+      restoredMarker = marker
       return state.user
     } catch (error) {
-      if (getAuthToken() !== token || generation !== currentGeneration) return null
+      if (getSessionState() !== marker || generation !== currentGeneration) return null
       state.error = error.status ? error.message : 'Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.'
       throw error
     } finally {
       if (generation === currentGeneration) pending = null
     }
   })()
-  pending = { token, promise }
+  pending = { marker, promise }
   return promise
 }
 

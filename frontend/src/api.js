@@ -1,10 +1,51 @@
-import { getAuthToken, setAuthToken, clearAuthToken } from './auth/token.js';
+import { getSessionState, markSessionActive, clearSessionState } from './auth/token.js';
 import { csvDataRows } from './utils/csv.js';
 
 const API_BASE = '/api';
 
-async function responseError(response, token, authenticated) {
-  if (response.status === 401 && authenticated) clearAuthToken('expired', token);
+function readCookie(name) {
+  const cookies = globalThis.document?.cookie ?? '';
+  if (!cookies) return '';
+  const prefix = `${name}=`;
+  for (const part of cookies.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      } catch {
+        return trimmed.slice(prefix.length);
+      }
+    }
+  }
+  return '';
+}
+
+export function getCsrfToken() {
+  return readCookie('XSRF-TOKEN');
+}
+
+function isMutatingMethod(method) {
+  return ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method || 'GET').toUpperCase());
+}
+
+export async function ensureCsrfCookie(force = false) {
+  if (!force && getCsrfToken()) return;
+  const response = await fetch('/sanctum/csrf-cookie', {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) {
+    throw new Error('Não foi possível inicializar a proteção de sessão (CSRF). Tente novamente.');
+  }
+}
+
+async function responseError(response, sessionMarker, authenticated) {
+  if (response.status === 401 && authenticated) clearSessionState('expired', sessionMarker);
   const isJson = response.headers.get('content-type')?.includes('application/json');
   const body = isJson ? await response.json().catch(() => null) : null;
   const error = new Error(body?.message || 'Não foi possível comunicar com o servidor. Tente novamente.');
@@ -13,26 +54,41 @@ async function responseError(response, token, authenticated) {
   return error;
 }
 
-export async function apiRequest(path, options = {}) {
+export async function apiRequest(path, options = {}, retriedCsrf = false) {
   const headers = new Headers(options.headers || {});
+  const method = String(options.method || 'GET').toUpperCase();
 
   headers.set('Content-Type', 'application/json');
   headers.set('Accept', 'application/json');
+  headers.set('X-Requested-With', 'XMLHttpRequest');
 
-  const token = getAuthToken();
-  const authenticated = path !== '/auth/login';
-  if (token && authenticated) {
-    headers.set('Authorization', `Bearer ${token}`);
+  if (isMutatingMethod(method)) {
+    if (!getCsrfToken() && path !== '/auth/login') {
+      await ensureCsrfCookie();
+    }
+    const csrfToken = getCsrfToken();
+    if (csrfToken) {
+      headers.set('X-XSRF-TOKEN', csrfToken);
+    }
   }
+
+  const sessionMarker = getSessionState();
+  const authenticated = path !== '/auth/login';
 
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
+    credentials: 'same-origin',
     signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
     headers,
   });
 
+  if (response.status === 419 && isMutatingMethod(method) && !retriedCsrf) {
+    await ensureCsrfCookie(true);
+    return apiRequest(path, options, true);
+  }
+
   if (!response.ok) {
-    throw await responseError(response, token, authenticated);
+    throw await responseError(response, sessionMarker, authenticated);
   }
 
   const isJson = response.headers.get('content-type')?.includes('application/json');
@@ -45,14 +101,15 @@ export async function login({ email, password, tenantSlug }) {
     payload.tenant_slug = tenantSlug;
   }
 
+  await ensureCsrfCookie(true);
+
   const data = await apiRequest('/auth/login', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 
-  const token = data?.data?.token;
-  if (token) {
-    setAuthToken(token);
+  if (data?.data?.user) {
+    markSessionActive();
   } else {
     throw new Error('O servidor não retornou uma sessão válida. Tente novamente.');
   }
@@ -61,15 +118,25 @@ export async function login({ email, password, tenantSlug }) {
 }
 
 export async function logout() {
-  const token = getAuthToken();
-  clearAuthToken('logout', token);
+  const sessionMarker = getSessionState();
+  clearSessionState('logout', sessionMarker);
   try {
-    if (token) await fetch(`${API_BASE}/auth/logout`, {
+    const headers = {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    const csrfToken = getCsrfToken();
+    if (csrfToken) {
+      headers['X-XSRF-TOKEN'] = csrfToken;
+    }
+    await fetch(`${API_BASE}/auth/logout`, {
       signal: AbortSignal.timeout(15000),
-      method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
     });
   } catch {
-    // Mesmo que o token já tenha expirado ou a API esteja indisponível,
+    // Mesmo que a sessão já tenha expirado ou a API esteja indisponível,
     // o logout local deve sempre ser concluído.
   }
 }
@@ -183,26 +250,40 @@ export function finalizeDraft(formId, draftId, values) {
   })
 }
 
-export async function uploadFormAttachment(formId, file, fieldName, options = {}) {
-  const token = getAuthToken();
+export async function uploadFormAttachment(formId, file, fieldName, options = {}, retriedCsrf = false) {
+  const sessionMarker = getSessionState();
+  if (!getCsrfToken()) {
+    await ensureCsrfCookie();
+  }
   const headers = new Headers();
   headers.set('Accept', 'application/json');
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  const csrfToken = getCsrfToken();
+  if (csrfToken) {
+    headers.set('X-XSRF-TOKEN', csrfToken);
   }
   const formData = new FormData();
   formData.append('file', file);
   formData.append('field_name', fieldName);
+  if (options.versionId) {
+    formData.append('version_id', String(options.versionId));
+  }
 
   const response = await fetch(`${API_BASE}/forms/${formId}/attachments`, {
     method: 'POST',
+    credentials: 'same-origin',
     body: formData,
     headers,
     signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
   });
 
+  if (response.status === 419 && !retriedCsrf) {
+    await ensureCsrfCookie(true);
+    return uploadFormAttachment(formId, file, fieldName, options, true);
+  }
+
   if (!response.ok) {
-    throw await responseError(response, token, true);
+    throw await responseError(response, sessionMarker, true);
   }
 
   return response.json();
@@ -213,15 +294,16 @@ export function getSubmissionAttachmentUrl(submissionId, fieldId) {
 }
 
 export async function downloadSubmissionAttachment(submissionId, fieldId, filename = 'anexo') {
-  const token = getAuthToken();
+  const sessionMarker = getSessionState();
   const headers = new Headers();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Requested-With', 'XMLHttpRequest');
   const response = await fetch(getSubmissionAttachmentUrl(submissionId, fieldId), {
+    credentials: 'same-origin',
     headers,
     signal: AbortSignal.timeout(30000),
   });
   if (!response.ok) {
-    throw await responseError(response, token, true);
+    throw await responseError(response, sessionMarker, true);
   }
   const blob = await response.blob();
   const url = window.URL.createObjectURL(blob);
@@ -281,21 +363,35 @@ export function getSubmission(submissionId) {
   return apiRequest(`/submissions/${submissionId}`)
 }
 
-export async function exportSubmissionsCsv({ form_id, version_ids, date_from, date_to, separator }) {
-  const token = getAuthToken()
+export async function exportSubmissionsCsv({ form_id, version_ids, date_from, date_to, separator }, retriedCsrf = false) {
+  const sessionMarker = getSessionState()
+  if (!getCsrfToken()) {
+    await ensureCsrfCookie()
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'text/csv, application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  }
+  const csrfToken = getCsrfToken()
+  if (csrfToken) {
+    headers['X-XSRF-TOKEN'] = csrfToken
+  }
   const response = await fetch('/api/submissions/export', {
     signal: AbortSignal.timeout(120000),
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/csv, application/json',
-      Authorization: `Bearer ${token}`,
-    },
+    credentials: 'same-origin',
+    headers,
     body: JSON.stringify({ form_id, version_ids, date_from, date_to, separator, format: 'csv' }),
   })
 
+  if (response.status === 419 && !retriedCsrf) {
+    await ensureCsrfCookie(true)
+    return exportSubmissionsCsv({ form_id, version_ids, date_from, date_to, separator }, true)
+  }
+
   if (!response.ok) {
-    throw await responseError(response, token, true)
+    throw await responseError(response, sessionMarker, true)
   }
 
   const blob = await response.blob()

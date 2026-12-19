@@ -232,4 +232,55 @@ class AuthContractTest extends TestCase
             ->assertJsonPath('success', false)
             ->assertJsonPath('message', 'Não autenticado');
     }
+
+    public function test_spa_stateful_login_uses_httponly_session_cookie_without_persisting_bearer_token(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'spa@example.com',
+            'password' => 'password',
+            'role' => 'admin',
+            'is_active' => true,
+        ]);
+
+        $origin = ['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/login'];
+
+        $csrfResponse = $this->withHeaders($origin)->get('/sanctum/csrf-cookie');
+        $csrfResponse->assertNoContent();
+        $csrfResponse->assertCookie('XSRF-TOKEN');
+
+        $loginResponse = $this->withHeaders($origin)->postJson('/api/auth/login', [
+            'email' => $user->email,
+            'password' => 'password',
+        ]);
+
+        $loginResponse
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.user.email', 'spa@example.com')
+            ->assertJsonPath('data.auth_mode', 'session')
+            ->assertJsonMissingPath('data.token');
+
+        $sessionCookieName = config('session.cookie');
+        $sessionCookie = collect($loginResponse->headers->getCookies())
+            ->first(fn ($cookie) => $cookie->getName() === $sessionCookieName);
+        $this->assertNotNull($sessionCookie);
+        $this->assertTrue($sessionCookie->isHttpOnly());
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+
+        $this->withHeaders($origin)
+            ->getJson('/api/auth/me')
+            ->assertOk()
+            ->assertJsonPath('data.user.email', 'spa@example.com');
+
+        $this->withHeaders($origin)
+            ->postJson('/api/auth/logout')
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        $this->app['auth']->forgetGuards();
+
+        $this->withHeaders($origin)
+            ->getJson('/api/auth/me')
+            ->assertUnauthorized();
+    }
 }
