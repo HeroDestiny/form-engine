@@ -113,7 +113,8 @@ test('HTML entry point and CSS design system enforce WCAG 2.2 tokens and user pr
   assert.match(indexHtml, /<html[^>]*\blang="pt-BR"/i)
   assert.match(indexHtml, /<title>[^<]+<\/title>/i)
 
-  const styleCss = fs.readFileSync(path.join(srcDir, 'style.css'), 'utf8')
+  const cssFiles = walkFiles(srcDir, ['.css'])
+  const styleCss = cssFiles.map(file => fs.readFileSync(file, 'utf8')).join('\n')
   for (const token of [
     '--color-bg-canvas',
     '--color-surface',
@@ -136,9 +137,7 @@ test('HTML entry point and CSS design system enforce WCAG 2.2 tokens and user pr
 })
 
 test('all active Vue templates satisfy strict label/id parity, button types, SVG semantics and no window.confirm', () => {
-  const allCodeFiles = walkFiles(srcDir, ['.vue', '.js']).filter(
-    file => !file.endsWith('HelloWorld.vue'),
-  )
+  const allCodeFiles = walkFiles(srcDir, ['.vue', '.js'])
   for (const file of allCodeFiles) {
     const content = fs.readFileSync(file, 'utf8')
     const rel = path.relative(frontendDir, file)
@@ -512,7 +511,7 @@ test('resolveBreadcrumbs and polite live announcer support contextual navigation
 })
 
 test('Executive Blue UI tokens, Sidebar+Topbar shell, manual theme switcher and toast notifications work cleanly', async () => {
-  const styleCss = fs.readFileSync(path.join(srcDir, 'style.css'), 'utf8')
+  const styleCss = walkFiles(srcDir, ['.css']).map(file => fs.readFileSync(file, 'utf8')).join('\n')
   assert.match(styleCss, /--color-brand-primary:\s*#1d4ed8/i)
   assert.match(styleCss, /--sidebar-bg:\s*#0b192c/i)
   assert.match(styleCss, /\.workspace-shell\b/)
