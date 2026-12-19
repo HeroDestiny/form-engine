@@ -98,7 +98,7 @@ class FormVersionService
             }
 
             foreach ($this->formFieldRepository->listForVersion($versionId) as $field) {
-                if (in_array($field->type, ['select', 'radio', 'checkbox'], true) && empty($field->options)) {
+                if (in_array($field->type, ['select', 'radio', 'checkbox'], true) && empty(SubmissionFieldValue::choices($field))) {
                     throw new BusinessException('Campo de escolha precisa de opções para publicar');
                 }
             }

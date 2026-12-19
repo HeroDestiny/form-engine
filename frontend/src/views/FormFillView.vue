@@ -33,7 +33,9 @@ async function handleFileUpload({ file, field }) {
   uploadingFields[field.name] = true
   delete state.fieldErrors[field.name]
   try {
-    const res = await uploadFormAttachment(route.params.formId, file, field.name)
+    const res = await uploadFormAttachment(route.params.formId, file, field.name, {
+      versionId: state.version?.id,
+    })
     values[field.name] = res.data
     pushToast(`Arquivo "${res.data.name}" anexado com sucesso.`)
   } catch (err) {

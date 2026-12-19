@@ -27,6 +27,7 @@ x-runtime: &runtime
     REDIS_TIMEOUT: 1
     REDIS_READ_TIMEOUT: 1
     SESSION_DRIVER: redis
+    SESSION_LIFETIME: ${SESSION_LIFETIME:-60}
     SESSION_SECURE_COOKIE: "true"
     QUEUE_CONNECTION: sync
     SANCTUM_EXPIRATION: ${SANCTUM_EXPIRATION:-60}
@@ -44,6 +45,8 @@ x-runtime: &runtime
 services:
   backend:
     <<: *runtime
+    volumes:
+      - production-storage:/var/www/storage/app/private
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -122,6 +125,7 @@ services:
     volumes:
       - ./docker/ops:/ops:ro
       - ./backups:/backups
+      - production-storage:/storage-private:ro
     networks: [private]
     entrypoint: [sh, /ops/backup.sh]
 
@@ -136,3 +140,4 @@ networks:
 volumes:
   production-postgres:
   production-redis:
+  production-storage:

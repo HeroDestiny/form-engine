@@ -14,14 +14,7 @@ class AuthService
 
     public function login(array $credentials): array
     {
-        try {
-            $user = $this->authenticate($credentials);
-        } catch (BusinessException $exception) {
-            $accounts = $this->userRepository->findForLogin($credentials['email'], $credentials['tenant_slug'] ?? null);
-            $account = $accounts->count() === 1 ? $accounts->first() : null;
-            $this->audit->record('LOGIN_FAILED', $account?->tenant_id, 'user', $account?->id, ['reason' => $exception->reason], $account?->id);
-            throw $exception;
-        }
+        $user = $this->authenticateOrAuditFailure($credentials);
 
         return DB::transaction(function () use ($user) {
             $token = $this->userRepository->issueToken($user);
@@ -33,6 +26,32 @@ class AuthService
                 'expires_in' => config('sanctum.expiration') ? (int) config('sanctum.expiration') * 60 : 0,
             ];
         });
+    }
+
+    public function loginStateful(array $credentials): array
+    {
+        $user = $this->authenticateOrAuditFailure($credentials);
+
+        $this->audit->record('LOGIN_SUCCESS', $user->tenant_id, 'user', $user->id, ['auth_mode' => 'session'], actorId: $user->id);
+
+        return [
+            'user' => $user,
+            'tenant' => $user->tenant,
+            'auth_mode' => 'session',
+            'expires_in' => (int) config('session.lifetime', 120) * 60,
+        ];
+    }
+
+    private function authenticateOrAuditFailure(array $credentials): User
+    {
+        try {
+            return $this->authenticate($credentials);
+        } catch (BusinessException $exception) {
+            $accounts = $this->userRepository->findForLogin($credentials['email'], $credentials['tenant_slug'] ?? null);
+            $account = $accounts->count() === 1 ? $accounts->first() : null;
+            $this->audit->record('LOGIN_FAILED', $account?->tenant_id, 'user', $account?->id, ['reason' => $exception->reason], $account?->id);
+            throw $exception;
+        }
     }
 
     private function authenticate(array $credentials): User

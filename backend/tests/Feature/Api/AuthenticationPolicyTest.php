@@ -87,4 +87,25 @@ class AuthenticationPolicyTest extends TestCase
         $unknown = $this->postJson('/api/auth/login', ['email' => 'missing@example.com', 'password' => 'wrong'])->assertUnauthorized();
         $this->assertSame($known->json(), $unknown->json());
     }
+
+    public function test_spa_stateful_session_expires_after_configured_lifetime(): void
+    {
+        config(['session.lifetime' => 60]);
+        $user = User::factory()->create();
+        $origin = ['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/login'];
+
+        $this->withHeaders($origin)->get('/sanctum/csrf-cookie')->assertNoContent();
+        $this->withHeaders($origin)
+            ->postJson('/api/auth/login', ['email' => $user->email, 'password' => 'password'])
+            ->assertOk()
+            ->assertJsonPath('data.auth_mode', 'session')
+            ->assertJsonPath('data.expires_in', 3600);
+
+        $this->withHeaders($origin)->getJson('/api/auth/me')->assertOk();
+
+        // Após expiração da sessão, o cookie deixa de autenticar o usuário.
+        $this->app['session']->flush();
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders($origin)->getJson('/api/auth/me')->assertUnauthorized();
+    }
 }

@@ -1,8 +1,8 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apiRequest, exportSubmissionsCsv, login } from '../src/api.js'
+import { apiRequest, exportSubmissionsCsv, login, uploadFormAttachment } from '../src/api.js'
 import { canAdminister, canManageForms, canManageTenants, restoreSession, session, signIn, signOut } from '../src/auth/session.js'
-import { clearAuthToken, getAuthToken, setAuthToken, syncAuthToken } from '../src/auth/token.js'
+import { clearSessionState, getSessionState, hasSessionState, markSessionActive, syncSessionState } from '../src/auth/token.js'
 import { adminRoles, managementRoles, safeReturnPath } from '../src/auth/permissions.js'
 import { guardRoute } from '../src/router/guards.js'
 
@@ -14,6 +14,8 @@ globalThis.window = {
     removeItem: (key) => values.delete(key),
   },
 }
+globalThis.document = { cookie: 'XSRF-TOKEN=csrf-test-token' }
+
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json' },
 })
@@ -21,8 +23,9 @@ const identity = (role = 'user') => ({ data: { user: { id: 1, name: 'Teste', rol
 const route = (overrides = {}) => ({ name: 'home', fullPath: '/', query: {}, meta: {}, ...overrides })
 
 beforeEach(() => {
-  setAuthToken('reset')
-  clearAuthToken()
+  globalThis.document.cookie = 'XSRF-TOKEN=csrf-test-token'
+  markSessionActive('reset')
+  clearSessionState()
   globalThis.fetch = async () => { throw new Error('Unexpected network request') }
 })
 
@@ -38,7 +41,7 @@ for (const [role, manages, administers, tenants] of [
   ['admin', true, true, false], ['admin-sistema', true, true, true],
 ]) {
   test(`${role}: session permissions and direct URL restrictions`, async () => {
-    setAuthToken(role)
+    markSessionActive(role)
     globalThis.fetch = async () => json(identity(role))
     assert.equal(await guardRoute(route()), true)
     assert.equal(canManageForms.value, manages)
@@ -50,13 +53,14 @@ for (const [role, manages, administers, tenants] of [
   })
 }
 
-test('restoration shares concurrent requests and caches the verified identity', async () => {
-  setAuthToken('valid')
+test('restoration uses HttpOnly session cookie (same-origin) without Bearer header and caches identity', async () => {
+  markSessionActive('valid')
   let calls = 0
   globalThis.fetch = async (_url, options) => {
     calls++
+    assert.equal(options.credentials, 'same-origin')
     assert.equal(options.headers.get('Accept'), 'application/json')
-    assert.equal(options.headers.get('Authorization'), 'Bearer valid')
+    assert.equal(options.headers.get('Authorization'), null)
     return json(identity())
   }
   await Promise.all([restoreSession(), restoreSession(), restoreSession()])
@@ -65,41 +69,41 @@ test('restoration shares concurrent requests and caches the verified identity', 
   assert.equal(session.tenant.id, 1)
 })
 
-test('expired session clears token and identity and returns to login', async () => {
-  setAuthToken('expired')
+test('expired session clears session marker and identity and returns to login', async () => {
+  markSessionActive('expired')
   globalThis.fetch = async () => json({ message: 'Unauthenticated.' }, 401)
   assert.deepEqual(await guardRoute(route({ fullPath: '/submissions' })), {
     name: 'login', query: { redirect: '/submissions', reason: 'expired' },
   })
-  assert.equal(getAuthToken(), '')
+  assert.equal(getSessionState(), '')
   assert.equal(session.user, null)
 })
 
 test('401 on a background API call and CSV export invalidates the shared session', async () => {
   for (const request of [() => apiRequest('/forms'), () => exportSubmissionsCsv({ form_id: 1 })]) {
-    setAuthToken('valid')
+    markSessionActive('valid')
     globalThis.fetch = async () => json(identity())
     await restoreSession()
     globalThis.fetch = async () => json({ message: 'Sessão expirada' }, 401)
     await assert.rejects(request, { status: 401 })
-    assert.equal(getAuthToken(), '')
+    assert.equal(getSessionState(), '')
     assert.equal(session.user, null)
   }
 })
 
 test('forbidden API actions preserve the current session', async () => {
-  setAuthToken('valid')
+  markSessionActive('valid')
   globalThis.fetch = async () => json(identity())
   await restoreSession()
   globalThis.fetch = async () => json({ message: 'Acesso negado' }, 403)
   await assert.rejects(() => apiRequest('/audit-logs'), { status: 403 })
-  assert.equal(getAuthToken(), 'valid')
+  assert.equal(getSessionState(), 'valid')
   assert.equal(session.user.role, 'user')
 })
 
-test('API downtime and inactive accounts show a retry page without deleting the token', async () => {
+test('API downtime and inactive accounts show a retry page without deleting session state', async () => {
   for (const status of [403, 503, 'offline']) {
-    setAuthToken(`valid-${status}`)
+    markSessionActive(`valid-${status}`)
     globalThis.fetch = async () => {
       if (status === 'offline') throw new Error('Failed to fetch')
       return json({ message: 'Acesso indisponível' }, status)
@@ -107,7 +111,7 @@ test('API downtime and inactive accounts show a retry page without deleting the 
     assert.deepEqual(await guardRoute(route({ fullPath: '/forms/1' })), {
       name: 'session-error', query: { redirect: '/forms/1' },
     })
-    assert.ok(getAuthToken())
+    assert.ok(hasSessionState())
     assert.ok(session.error)
     globalThis.fetch = async () => json(identity())
     assert.equal(await guardRoute(route()), true)
@@ -115,72 +119,85 @@ test('API downtime and inactive accounts show a retry page without deleting the 
   }
 })
 
-test('login verifies the session and returns to an internal requested page', async () => {
+test('login fetches CSRF cookie, authenticates with HttpOnly session, and returns to internal page', async () => {
   const calls = []
   globalThis.fetch = async (url, options) => {
     calls.push(url)
+    if (url === '/sanctum/csrf-cookie') {
+      assert.equal(options.credentials, 'same-origin')
+      globalThis.document.cookie = 'XSRF-TOKEN=fresh-csrf-token'
+      return new Response(null, { status: 204 })
+    }
     if (url.endsWith('/login')) {
-      assert.deepEqual(JSON.parse(options.body), { email: 'teste@example.com', password: 'example', tenant_slug: 'demo' })
+      assert.equal(options.credentials, 'same-origin')
+      assert.equal(options.headers.get('X-XSRF-TOKEN'), 'fresh-csrf-token')
       assert.equal(options.headers.get('Authorization'), null)
-      return json({ data: { token: 'new-session' } })
+      assert.deepEqual(JSON.parse(options.body), { email: 'teste@example.com', password: 'example', tenant_slug: 'demo' })
+      return json({ data: { user: { id: 1, name: 'Teste', role: 'admin' }, auth_mode: 'session' } })
     }
     return json(identity('admin'))
   }
   await signIn({ email: 'teste@example.com', password: 'example', tenantSlug: 'demo' })
-  assert.deepEqual(calls, ['/api/auth/login', '/api/auth/me'])
+  assert.deepEqual(calls, ['/sanctum/csrf-cookie', '/api/auth/login', '/api/auth/me'])
+  assert.equal(values.has('fe_token'), false)
   assert.equal(session.user.role, 'admin')
   assert.equal(await guardRoute(route({ name: 'login', meta: { public: true }, query: { redirect: '/submissions/3' } })), '/submissions/3')
 })
 
-test('invalid login does not invalidate an unrelated existing token', async () => {
-  setAuthToken('existing')
-  globalThis.fetch = async () => json({ message: 'Credenciais inválidas' }, 401)
+test('invalid login does not invalidate an unrelated existing session state', async () => {
+  markSessionActive('existing')
+  globalThis.fetch = async (url) => {
+    if (url === '/sanctum/csrf-cookie') return new Response(null, { status: 204 })
+    return json({ message: 'Credenciais inválidas' }, 401)
+  }
   await assert.rejects(() => login({ email: 'a@b.com', password: 'wrong' }), { status: 401 })
-  assert.equal(getAuthToken(), 'existing')
+  assert.equal(getSessionState(), 'existing')
 })
 
 test('late responses from an old session cannot erase or restore a newer identity', async () => {
-  setAuthToken('old')
+  markSessionActive('old')
   let respond
   globalThis.fetch = () => new Promise((resolve) => { respond = resolve })
   const oldSession = restoreSession()
-  setAuthToken('new')
+  markSessionActive('new')
   globalThis.fetch = async () => json(identity('admin'))
   await restoreSession()
-  respond(json({ message: 'Old token expired' }, 401))
+  respond(json({ message: 'Old session expired' }, 401))
   await oldSession
-  assert.equal(getAuthToken(), 'new')
+  assert.equal(getSessionState(), 'new')
   assert.equal(session.user.role, 'admin')
 
-  setAuthToken('old-success')
+  markSessionActive('old-success')
   globalThis.fetch = () => new Promise((resolve) => { respond = resolve })
   const oldSuccess = restoreSession()
-  clearAuthToken()
+  clearSessionState()
   respond(json(identity('admin-sistema')))
   await oldSuccess
   assert.equal(session.user, null)
 })
 
-test('logout clears local state immediately even when the backend is unavailable', async () => {
-  setAuthToken('valid')
+test('logout clears local state immediately and sends CSRF header with same-origin credentials', async () => {
+  markSessionActive('valid')
   globalThis.fetch = async () => json(identity())
   await restoreSession()
   globalThis.fetch = async (_url, options) => {
-    assert.equal(options.headers.Authorization, 'Bearer valid')
+    assert.equal(options.credentials, 'same-origin')
+    assert.equal(options.headers['X-XSRF-TOKEN'], 'csrf-test-token')
+    assert.equal(options.headers.Authorization, undefined)
     throw new Error('offline')
   }
   const leaving = signOut()
-  assert.equal(getAuthToken(), '')
+  assert.equal(getSessionState(), '')
   assert.equal(session.user, null)
   await leaving
 })
 
-test('token changes from another tab invalidate cached identity', async () => {
-  setAuthToken('valid')
+test('session changes from another tab invalidate cached identity', async () => {
+  markSessionActive('valid')
   globalThis.fetch = async () => json(identity('admin'))
   await restoreSession()
-  window.localStorage.setItem('fe_token', 'other-tab')
-  syncAuthToken({ storageArea: window.localStorage, key: 'fe_token' })
+  window.localStorage.setItem('fe_session_state', 'other-tab')
+  syncSessionState({ storageArea: window.localStorage, key: 'fe_session_state' })
   assert.equal(session.user, null)
   globalThis.fetch = async () => json(identity('user'))
   await restoreSession()
@@ -192,4 +209,51 @@ test('return paths reject external URLs and authentication redirect loops', () =
     assert.equal(safeReturnPath(path), '/')
   }
   assert.equal(safeReturnPath('/forms/2/fill?draft=3'), '/forms/2/fill?draft=3')
+})
+
+test('419 CSRF mismatch refreshes csrf cookie and retries once for JSON, attachment upload and CSV export', async () => {
+  markSessionActive('valid')
+  const file = new Blob(['pdf-bytes'], { type: 'application/pdf' })
+  globalThis.window.URL = {
+    createObjectURL: () => 'blob:mock',
+    revokeObjectURL: () => {},
+  }
+  const prevCreateElement = globalThis.document.createElement
+  const prevBody = globalThis.document.body
+  globalThis.document.createElement = () => ({ click() {}, remove() {} })
+  globalThis.document.body = { appendChild() {} }
+
+  try {
+    for (const [label, run, expectedUrl, okResponse] of [
+      ['apiRequest', () => apiRequest('/forms', { method: 'POST', body: '{}' }), '/api/forms', () => json({ success: true })],
+      ['uploadFormAttachment', () => uploadFormAttachment(5, file, 'doc'), '/api/forms/5/attachments', () => json({ success: true, data: { path: 'tenants/1/attachments/a.pdf' } }, 201)],
+      ['exportSubmissionsCsv', () => exportSubmissionsCsv({ form_id: 5 }), '/api/submissions/export', () => new Response('ID\r\n1\r\n', { status: 200, headers: { 'Content-Type': 'text/csv' } })],
+    ]) {
+      globalThis.document.cookie = 'XSRF-TOKEN=stale-token'
+      let attempts = 0
+      let csrfRefreshes = 0
+      globalThis.fetch = async (url, options) => {
+        if (url === '/sanctum/csrf-cookie') {
+          csrfRefreshes++
+          globalThis.document.cookie = 'XSRF-TOKEN=renewed-token'
+          return new Response(null, { status: 204 })
+        }
+        assert.equal(url, expectedUrl, label)
+        attempts++
+        const token = options.headers instanceof Headers ? options.headers.get('X-XSRF-TOKEN') : options.headers['X-XSRF-TOKEN']
+        if (attempts === 1) {
+          assert.equal(token, 'stale-token', `${label} first attempt`)
+          return json({ message: 'CSRF token mismatch.' }, 419)
+        }
+        assert.equal(token, 'renewed-token', `${label} retry attempt`)
+        return okResponse()
+      }
+      await run()
+      assert.equal(csrfRefreshes, 1, `${label} should refresh CSRF once`)
+      assert.equal(attempts, 2, `${label} should retry once`)
+    }
+  } finally {
+    globalThis.document.createElement = prevCreateElement
+    globalThis.document.body = prevBody
+  }
 })

@@ -994,6 +994,76 @@
           "response": []
         }
       ]
+    },
+    {
+      "name": "10. Anexos",
+      "item": [
+        {
+          "name": "Upload de Anexo",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "field_name",
+                  "value": "comprovante_residencia",
+                  "type": "text"
+                },
+                {
+                  "key": "version_id",
+                  "value": "{{version_id}}",
+                  "type": "text",
+                  "disabled": true
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/forms/{{form_id}}/attachments",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "forms",
+                "{{form_id}}",
+                "attachments"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Download de Anexo",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/submissions/{{submission_id}}/attachments/{{field_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "submissions",
+                "{{submission_id}}",
+                "attachments",
+                "{{field_id}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
     }
   ]
 }

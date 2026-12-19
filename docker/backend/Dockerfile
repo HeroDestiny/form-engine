@@ -5,8 +5,8 @@ ARG COMPOSER_VERSION=2.9.5
 FROM composer:${COMPOSER_VERSION} AS composer
 
 # Imagem base - FPM para uso com Nginx
-# Usando PHP 8.5
-FROM php:8.5-fpm-alpine AS development
+# Usando PHP 8.4
+FROM php:8.4-fpm-alpine AS development
 
 # Labels de metadata
 LABEL maintainer="form-engine-team"
@@ -111,7 +111,7 @@ USER root
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" && \
     printf 'display_errors=Off\nlog_errors=On\nerror_log=/proc/self/fd/2\nopcache.validate_timestamps=0\n' > "$PHP_INI_DIR/conf.d/zz-production.ini"
 COPY --chown=appuser:appuser . /var/www
-RUN install -d -o appuser -g appuser vendor storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
+RUN install -d -o appuser -g appuser vendor storage/app/private storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
 USER appuser
 RUN composer install --no-dev --no-interaction --prefer-dist --no-progress --classmap-authoritative --no-scripts && \
     php artisan package:discover --ansi

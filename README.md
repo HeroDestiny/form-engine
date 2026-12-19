@@ -32,11 +32,11 @@ A **v1** encontra-se consolidada ponta a ponta, contando com backend Laravel 13,
 
 | Componente | Tecnologia |
 |------------|------------|
-| **Backend** | Laravel 13 / PHP 8.3 |
+| **Backend** | Laravel 13 / PHP 8.4 |
 | **Frontend** | Vue 3 + Vue Router + Vite |
 | **Banco de Dados** | PostgreSQL 17 |
 | **Cache / Rate Limit / Queue** | Redis |
-| **Autenticação** | Laravel Sanctum (Bearer Token) |
+| **Autenticação** | Laravel Sanctum (Cookies `HttpOnly` SPA + Bearer Token para integrações) |
 | **Containerização** | Docker + Docker Compose (dev, test, production e restore-test) |
 | **CI** | GitHub Actions (Backend SQLite/PostgreSQL, Frontend Build/Test/Audit e Ensaio de Produção) |
 
@@ -62,7 +62,7 @@ O `docker-compose.yml` de desenvolvimento sobe `backend`, `nginx`, `postgres`, `
 
 - 🏢 **Gestão de unidades (Tenants):** cadastro, listagem paginada e ativação/desativação global (`admin-sistema`).
 - 👥 **Gestão de usuários por unidade:** criação de contas e ativação/desativação isoladas por tenant (`admin`).
-- 🔐 **Autenticação e sessão resiliente:** Bearer Token com Laravel Sanctum, restauração compartilhada de sessão (`/api/auth/me`), sincronização entre abas, tratamento dedicado de expiração (`401`) e indisponibilidade (`session-error`).
+- 🔐 **Autenticação e sessão resiliente:** Cookies `HttpOnly` com Laravel Sanctum SPA e proteção CSRF (mantendo suporte a Bearer Token para integrações stateless), restauração compartilhada de sessão (`/api/auth/me`), sincronização entre abas, tratamento dedicado de expiração (`401`) e indisponibilidade (`session-error`).
 - 🧭 **Autorização por papéis:** `user`, `manager`, `admin` e `admin-sistema` validados nos guards do Vue Router e nos middlewares da API.
 - 📝 **Catálogo e gestão de formulários:** indicadores executivos (KPIs), busca, ordenação, alternância de visualização (Grade / Tabela) e ativação/desativação.
 - 🧩 **Construtor de campos e layout dinâmico:**

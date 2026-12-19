@@ -54,7 +54,7 @@ Route::middleware(['auth:sanctum', 'tenant.active'])->group(function (): void {
     Route::post('/forms/{formId}/versions/{versionId}/publish', [FormVersionController::class, 'publish'])->middleware('role:manager,admin');
 
     Route::get('/forms/{formId}/drafts', [SubmissionController::class, 'listDrafts']);
-    Route::post('/forms/{formId}/attachments', [SubmissionController::class, 'uploadAttachment']);
+    Route::post('/forms/{formId}/attachments', [SubmissionController::class, 'uploadAttachment'])->middleware('throttle:attachments');
     Route::post('/forms/{formId}/submit', [SubmissionController::class, 'submit']);
     Route::post('/forms/{formId}/drafts', [SubmissionController::class, 'saveDraft']);
     Route::patch('/forms/{formId}/drafts/{submissionId}', [SubmissionController::class, 'updateDraft']);

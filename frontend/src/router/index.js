@@ -13,7 +13,7 @@ import AuditLogsListView from '../views/AuditLogsListView.vue'
 import AuditLogDetailView from '../views/AuditLogDetailView.vue'
 import AccessStateView from '../views/AccessStateView.vue'
 import { adminRoles, managementRoles, safeReturnPath } from '../auth/permissions.js'
-import { getAuthToken, onTokenChange } from '../auth/token.js'
+import { hasSessionState, onSessionChange } from '../auth/token.js'
 import { guardRoute } from './guards.js'
 
 const routes = [
@@ -109,16 +109,16 @@ router.afterEach((to) => {
   document.title = `${to.meta.title || 'Início'} · Form Engine`
 })
 
-onTokenChange((reason) => {
+onSessionChange((reason) => {
   const route = router.currentRoute.value
-  if (route.name && !route.meta.public && !getAuthToken()) {
+  if (route.name && !route.meta.public && !hasSessionState()) {
     void router.replace({ name: 'login', query: {
       redirect: safeReturnPath(route.fullPath),
       ...(reason === 'expired' ? { reason: 'expired' } : {}),
     } })
   } else if (reason === 'storage' && route.name) {
     // Recheck identity/permissions when another tab changes the session.
-    void router.replace(getAuthToken() ? { name: 'login', query: { redirect: safeReturnPath(route.fullPath) } } : '/login')
+    void router.replace(hasSessionState() ? { name: 'login', query: { redirect: safeReturnPath(route.fullPath) } } : '/login')
   }
 })
 

@@ -58,7 +58,9 @@ Todas as respostas seguem o mesmo padrão:
 
 ## Autenticação
 
-A API utiliza **Bearer Token Authentication** via Laravel Sanctum.
+A API utiliza Laravel Sanctum em modo duplo:
+- **SPA First-Party (Cookies `HttpOnly`):** a interface web obtém o cookie CSRF em `GET /sanctum/csrf-cookie` e envia `X-XSRF-TOKEN` + credenciais `same-origin` em `/api/auth/login` e nas rotas mutáveis, sem armazenar tokens em `localStorage`.
+- **Integrações Stateless (Bearer Token):** clientes externos (CLI, Postman, scripts) continuam utilizando `Authorization: Bearer {token}` retornado por `POST /api/auth/login`.
 
 ### 1. Obter Token
 
@@ -769,7 +771,7 @@ Formulários aceitam `search` (até 255 caracteres, sem distinção de caixa), `
 
 ## Limites de entrada e exportação
 
-As requisições da API têm limite de corpo de 2 MiB, com resposta 413 em JSON no middleware e no Nginx. Validações de campos/estruturas continuam retornando 422, sem alterações parciais.
+As requisições JSON da API têm limite de corpo de 2 MiB, e o upload multipart em `POST /api/forms/{formId}/attachments` tem limite de corpo de 12 MiB (arquivo máximo de 10 MiB / 10.240 KB, com rate limit `throttle:attachments` padrão de 20 envios/minuto), com resposta 413 em JSON no middleware e no Nginx. Validações de campos/estruturas continuam retornando 422, sem alterações parciais.
 
 | Entrada | Limite |
 |---|---|

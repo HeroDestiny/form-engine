@@ -10,7 +10,7 @@ class LimitRequestBody
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $limit = $request->is('api/forms/*/attachments') ? 10485760 : 2097152;
+        $limit = $request->is('api/forms/*/attachments') ? 12582912 : 2097152;
         $limitMib = (int) ($limit / 1048576);
 
         if ((int) $request->server('CONTENT_LENGTH') > $limit || strlen($request->getContent()) > $limit) {

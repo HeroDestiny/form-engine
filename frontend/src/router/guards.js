@@ -1,10 +1,10 @@
 import { restoreSession } from '../auth/session.js'
-import { getAuthToken } from '../auth/token.js'
+import { hasSessionState } from '../auth/token.js'
 import { hasRole, safeReturnPath } from '../auth/permissions.js'
 
 export async function guardRoute(to) {
   if (to.meta.public && to.name !== 'login') return true
-  if (!getAuthToken()) {
+  if (!hasSessionState()) {
     return to.meta.public ? true : { name: 'login', query: { redirect: to.fullPath } }
   }
 

@@ -35,7 +35,8 @@ class FormSubmissionRepository implements FormSubmissionRepositoryInterface
     {
         $status = in_array($filters['status'] ?? '', ['submitted', 'draft'], true) ? $filters['status'] : 'submitted';
         $query = FormSubmission::query()
-            ->with(['version.form', 'values', 'version.fields', 'submitter'])
+            ->with(['version.form', 'submitter'])
+            ->withCount('values')
             ->where('tenant_id', $tenantId)
             ->where('status', $status);
 
