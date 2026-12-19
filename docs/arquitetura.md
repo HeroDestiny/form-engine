@@ -2,7 +2,7 @@
 
 ## Componentes
 
-O Form Engine tem uma API Laravel 13 (PHP 8.3 ou superior) e uma SPA Vue 3. PostgreSQL persiste os dados; Redis fornece cache compartilhado e os contadores de limitação de login. Os perfis Docker fixam PostgreSQL 17.11 e Redis 7.4.11. Filas usam execução síncrona, sem worker separado.
+O Form Engine tem uma API Laravel 13 (PHP 8.4) e uma SPA Vue 3. PostgreSQL persiste os dados; Redis fornece cache compartilhado, sessões SPA e os contadores de limitação de login/anexos. Os perfis Docker fixam PostgreSQL 17.11 e Redis 7.4.11. Filas usam execução síncrona, sem worker separado.
 
 No desenvolvimento, o Vite serve o frontend e o Nginx encaminha a API ao PHP-FPM. No perfil de produção, o Nginx também serve a SPA compilada; o TLS termina em um proxy do host. A configuração operacional está no [guia de operação](operacao-producao.md).
 
@@ -20,11 +20,11 @@ Os papéis são `user`, `manager`, `admin` e `admin-sistema`. O último satisfaz
 
 ## Autenticação e entrada
 
-Sanctum emite tokens Bearer com validade absoluta padrão de 60 minutos, configurável por `SANCTUM_EXPIRATION`. Atividade não renova a sessão; logout revoga apenas o token atual. Desativar usuário impede novos logins e preserva sessões existentes até expiração. Desativar tenant bloqueia operações de dados imediatamente, mantendo logout disponível.
+Sanctum opera em modo duplo: para a SPA first-party, usa **cookies de sessão `HttpOnly`** com proteção CSRF (`/sanctum/csrf-cookie` + `X-XSRF-TOKEN`) e validade configurada por `SESSION_LIFETIME` (padrão 60 minutos em produção, com renovação por atividade de sessão); para integrações stateless (CLI/API), emite **tokens Bearer** com validade absoluta padrão de 60 minutos (`SANCTUM_EXPIRATION`), sem renovação por atividade. Em ambos os modos, o logout encerra apenas a sessão/token atual, desativar usuário impede novos logins e desativar tenant bloqueia operações de dados imediatamente (mantendo logout disponível).
 
 O login limita tentativas por IP e por combinação e-mail/tenant em cache compartilhado. O slug desambigua e-mails presentes em vários tenants. Senhas usam bcrypt e aceitam no máximo 72 bytes UTF-8, sem NUL. Cabeçalhos encaminhados só são confiados pelos proxies configurados.
 
-Middleware limita o corpo a 2 MiB e rejeita JSON inválido e caracteres NUL antes da lógica de negócio. Datas validam calendário entre os anos 0001 e 9999. Erros da API seguem envelope JSON e preservam status/cabeçalhos HTTP; falhas internas não expõem detalhes. Conflitos dos índices únicos de negócio conhecidos retornam 422, inclusive sob concorrência.
+Middleware limita o corpo JSON a 2 MiB (e uploads multipart em `/api/forms/{formId}/attachments` a 12 MiB, com arquivo máximo de 10 MiB e rate limit dedicado `throttle:attachments`) e rejeita JSON inválido e caracteres NUL antes da lógica de negócio. Anexos são gravados fora da raiz pública, registrados em `form_attachments` com validação de autoria, extensão/MIME real e remoção atômica de órfãos (`app:prune-orphan-attachments`). Datas validam calendário entre os anos 0001 e 9999. Erros da API seguem envelope JSON e preservam status/cabeçalhos HTTP; falhas internas não expõem detalhes. Conflitos dos índices únicos de negócio conhecidos retornam 422, inclusive sob concorrência.
 
 ## Versionamento e transações
 

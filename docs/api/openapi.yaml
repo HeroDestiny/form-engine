@@ -11,16 +11,18 @@ info:
     - Sistema de permissões baseado em papéis (RBAC)
     - Auditoria completa de ações
     - Exportação de dados em CSV
-    - Requisições limitadas a 2 MiB (413 em envelope JSON); limites detalhados em docs/api/README.md
+    - Requisições JSON limitadas a 2 MiB e uploads multipart em `/forms/{formId}/attachments` a 12 MiB (arquivo máximo de 10 MiB; excessos retornam 413/422 em envelope JSON); limites detalhados em docs/api/README.md
     - JSON malformado ou raiz escalar/lista não vazia retorna 400; caracteres NUL em valores ou chaves retornam 422
     - Datas de calendário usam anos de 0001 a 9999; conflitos de unicidade conhecidos retornam 422 mesmo sob concorrência
     - Erros HTTP da API usam o envelope padrão, preservando status e cabeçalhos; erros internos não expõem detalhes
-    - Logout registra LOGOUT e revoga o token na mesma transação
+    - Logout registra LOGOUT e revoga o token/sessão na mesma operação
 
     ## Autenticação
-    Todas as rotas protegidas requerem token Bearer emitido pelo Laravel Sanctum.
+    A API suporta dois modos de autenticação pelo Laravel Sanctum:
+    1. **SPA First-Party (Cookies `HttpOnly`):** obtenha o cookie CSRF em `GET /sanctum/csrf-cookie` e envie `X-XSRF-TOKEN` + cookies `same-origin` em `/api/auth/login` e rotas mutáveis.
+    2. **Integrações Stateless (Bearer Token):** envie `Authorization: Bearer {token}` emitido por `POST /api/auth/login` (quando a requisição não provém de origem SPA stateful).
 
-    **Header:**
+    **Header (modo Bearer):**
     ```
     Authorization: Bearer {token}
     ```
@@ -1011,6 +1013,82 @@ paths:
           $ref: '#/components/responses/NotFound'
 
   # ==================== SUBMISSÕES ====================
+  /forms/{formId}/attachments:
+    post:
+      tags:
+        - Submissões
+      summary: Enviar anexo para campo do tipo file
+      description: |
+        Faz upload autenticado (com rate limit `throttle:attachments`) de um arquivo para um campo `file` de versão publicada do formulário.
+        O arquivo é gravado fora da raiz pública, validado por extensão e MIME real (bloqueando conteúdos ativos como `php`, `svg`, `html`, `js`), registrado em `form_attachments` e auditado (`UPLOAD_ATTACHMENT`).
+      operationId: uploadFormAttachment
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: formId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - field_name
+                - file
+              properties:
+                field_name:
+                  type: string
+                  maxLength: 100
+                  example: comprovante_residencia
+                version_id:
+                  type: integer
+                  nullable: true
+                  description: Opcional; informe ao anexar em um rascunho de versão publicada anterior
+                file:
+                  type: string
+                  format: binary
+                  description: Arquivo de até 10 MiB (10240 KB)
+      responses:
+        '201':
+          description: Anexo enviado com sucesso
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/FormAttachmentUpload'
+        '400':
+          description: Formulário inativo ou sem versão publicada disponível
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: Corpo da requisição excede 12 MiB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          description: Limite de envios de anexo por minuto excedido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /forms/{formId}/submit:
     post:
       tags:
@@ -1341,6 +1419,41 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /submissions/{submissionId}/attachments/{fieldId}:
+    get:
+      tags:
+        - Submissões
+      summary: Baixar anexo autenticado de uma submissão
+      description: |
+        Retorna o arquivo vinculado ao campo `file` de uma submissão respeitando isolamento multi-tenant e RBAC (`user` acessa apenas próprias submissões; `manager`/`admin` acessam do tenant).
+        Registra evento `DOWNLOAD_ATTACHMENT` na auditoria e envia `X-Content-Type-Options: nosniff`.
+      operationId: downloadSubmissionAttachment
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: submissionId
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: fieldId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Stream binário do anexo com Content-Disposition attachment
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   # ==================== EXPORTAÇÃO ====================
   /submissions/export:
     post:
@@ -1533,7 +1646,12 @@ components:
       type: http
       scheme: bearer
       bearerFormat: Sanctum Token
-      description: Token pessoal do Laravel Sanctum obtido via endpoint /auth/login
+      description: Token pessoal do Laravel Sanctum obtido via endpoint /auth/login (modo stateless)
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: form-engine-session
+      description: Cookie de sessão HttpOnly do Laravel Sanctum SPA (acompanhado de header X-XSRF-TOKEN obtido em GET /sanctum/csrf-cookie)
 
   parameters:
     Page:
@@ -1629,11 +1747,18 @@ components:
                   $ref: '#/components/schemas/User'
                 tenant:
                   $ref: '#/components/schemas/Tenant'
+                auth_mode:
+                  type: string
+                  enum: [session]
+                  description: Presente apenas no login SPA stateful via cookie HttpOnly (neste modo, `token` e `token_type` não são retornados)
+                  example: session
                 token:
                   type: string
+                  description: Presente apenas no login stateless (Bearer Token)
                   example: 5|KGpNxYZ8rJ3vQ2wB1mC6tF9sL4hD7eR0aI5nU8oP
                 token_type:
                   type: string
+                  description: Presente apenas no login stateless
                   example: Bearer
                 expires_in:
                   type: integer
@@ -1776,26 +1901,38 @@ components:
           example: nome_completo
         type:
           type: string
-          enum: [text, textarea, number, email, date, select, radio, checkbox]
+          enum: [text, textarea, number, email, date, select, radio, checkbox, file]
           example: text
         is_required:
           type: boolean
           example: true
         options:
-          type: array
           nullable: true
-          items:
-            type: object
-            properties:
-              value:
-                type: string
-              label:
-                type: string
-          example:
-            - value: solteiro
-              label: Solteiro(a)
-            - value: casado
-              label: Casado(a)
+          description: Lista de opções (`choices`) ou objeto estendido contendo `choices`, `condition`, `section`, `section_description`, `width` e `layout_mode`
+          oneOf:
+            - type: array
+              items:
+                $ref: '#/components/schemas/FieldChoiceOption'
+            - type: object
+              properties:
+                choices:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/FieldChoiceOption'
+                condition:
+                  $ref: '#/components/schemas/FieldCondition'
+                section:
+                  type: string
+                  maxLength: 100
+                section_description:
+                  type: string
+                  maxLength: 255
+                width:
+                  type: string
+                  enum: [full, half, third]
+                layout_mode:
+                  type: string
+                  enum: [cards, wizard]
         order:
           type: integer
           example: 1
@@ -1822,28 +1959,85 @@ components:
           pattern: '^[a-z0-9_]+$'
         type:
           type: string
-          enum: [text, textarea, number, email, date, select, radio, checkbox]
+          enum: [text, textarea, number, email, date, select, radio, checkbox, file]
         is_required:
           type: boolean
         options:
           type: array
+          nullable: true
           maxItems: 100
           items:
-            type: object
-            required:
-              - value
-              - label
-            properties:
-              value:
-                type: string
-                maxLength: 255
-              label:
-                type: string
-                maxLength: 255
+            $ref: '#/components/schemas/FieldChoiceOption'
         order:
           type: integer
           minimum: 1
           maximum: 2147483647
+        condition:
+          $ref: '#/components/schemas/FieldCondition'
+        section:
+          type: string
+          nullable: true
+          maxLength: 100
+        section_description:
+          type: string
+          nullable: true
+          maxLength: 255
+        width:
+          type: string
+          nullable: true
+          enum: [full, half, third]
+        layout_mode:
+          type: string
+          nullable: true
+          enum: [cards, wizard]
+
+    FieldChoiceOption:
+      type: object
+      required:
+        - value
+        - label
+      properties:
+        value:
+          type: string
+          maxLength: 255
+        label:
+          type: string
+          maxLength: 255
+
+    FieldCondition:
+      type: object
+      nullable: true
+      required:
+        - field
+        - operator
+      properties:
+        field:
+          type: string
+          maxLength: 100
+        operator:
+          type: string
+          enum: [equals, not_equals, in, filled, empty]
+        value:
+          nullable: true
+
+    FormAttachmentUpload:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 14
+        path:
+          type: string
+          example: tenants/1/attachments/2026/10/abc123.pdf
+        name:
+          type: string
+          example: comprovante.pdf
+        size:
+          type: integer
+          example: 245760
+        mime_type:
+          type: string
+          example: application/pdf
 
     FormWithVersion:
       allOf:
@@ -1964,6 +2158,16 @@ components:
                   - type: string
                   - type: array
                     items: {type: string}
+                  - type: object
+                    properties:
+                      path:
+                        type: string
+                      name:
+                        type: string
+                      size:
+                        type: integer
+                      mime_type:
+                        type: string
               value_label:
                 type: string
                 nullable: true
@@ -1978,6 +2182,30 @@ components:
                 nullable: true
                 description: Data no formato dd/mm/aaaa; o valor original permanece em value
                 example: 17/10/2026
+              file_name:
+                type: string
+                nullable: true
+              file_size:
+                type: integer
+                nullable: true
+              file_mime:
+                type: string
+                nullable: true
+              download_url:
+                type: string
+                nullable: true
+                example: /api/submissions/42/attachments/10
+              condition:
+                $ref: '#/components/schemas/FieldCondition'
+              section:
+                type: string
+                nullable: true
+              section_description:
+                type: string
+                nullable: true
+              width:
+                type: string
+                enum: [full, half, third]
               is_required:
                 type: boolean
 
